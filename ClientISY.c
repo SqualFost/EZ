@@ -419,7 +419,9 @@ static int clientLancerAffichage(ClientContexte *pstCtx, int iSlot, const char *
     pid_t iPid;
     int iLogFd;
     int iNullFd;
+#if defined(__APPLE__)
     int iStatus;
+#endif
 
     snprintf(szShmid, sizeof(szShmid), "%d", pstCtx->iShmid);
     snprintf(szSemid, sizeof(szSemid), "%d", pstCtx->iSemid);
