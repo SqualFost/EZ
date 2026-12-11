@@ -56,3 +56,12 @@ dkms.conf
 
 
 .DS_Store
+
+# ISY compiled executables
+ServeurISY
+GroupeISY
+ClientISY
+AffichageISY
+
+# Local reference materials
+HOWTO/
