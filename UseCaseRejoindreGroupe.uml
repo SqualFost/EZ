@@ -1,0 +1,13 @@
+@startuml
+actor Utilisateur as User
+top to bottom direction
+usecase (Rejoindre un groupe) as join_group
+:User: -right- join_group
+(Se loguer) <.. join_group : << extends >>
+note top of (Se loguer) : "Si pas encore logué"
+(Renseigner Nom du Groupe) ..> join_group : << include >>
+(Vérifier Accès Groupe) ..> join_group : << include >>
+(Connecter et Lancer AffichageISY) <.. join_group : << extends >>
+note top of (Connecter et Lancer AffichageISY) : "Si la vérification est bonne"
+
+@enduml

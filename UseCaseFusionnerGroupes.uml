@@ -1,0 +1,13 @@
+@startuml
+actor Gestionnaire as Admin
+top to bottom direction
+usecase (Fusionner deux groupes) as merge_groups
+:Admin: -right- merge_groups
+(Se loguer) <.. merge_groups : << extends >>
+note top of (Se loguer) : "Si pas encore logué"
+(Sélectionner Deux Groupes) ..> merge_groups : << include >>
+(Vérifier Droits et Groupes) ..> merge_groups : << include >>
+(Transférer Membres et Fermer Source) <.. merge_groups : << extends >>
+note top of (Transférer Membres et Fermer Source) : "Si la vérification est bonne"
+
+@enduml

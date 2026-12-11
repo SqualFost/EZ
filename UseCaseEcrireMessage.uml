@@ -1,0 +1,13 @@
+@startuml
+actor Utilisateur as User
+top to bottom direction
+usecase (Ecrire un message à un groupe) as write_msg
+:User: -right- write_msg
+(Se loguer) <.. write_msg : << extends >>
+note top of (Se loguer) : "Si pas encore logué"
+(Vérifier Appartenance Groupe) ..> write_msg : << include >>
+(Saisir et Valider Message) ..> write_msg : << include >>
+(Envoyer et Redistribuer Message) <.. write_msg : << extends >>
+note top of (Envoyer et Redistribuer Message) : "Si message valide et membre autorisé"
+
+@enduml

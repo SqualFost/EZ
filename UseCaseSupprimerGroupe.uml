@@ -1,0 +1,13 @@
+@startuml
+actor Gestionnaire as Admin
+top to bottom direction
+usecase (Supprimer un groupe) as delete_group
+:Admin: -right- delete_group
+(Se loguer) <.. delete_group : << extends >>
+note top of (Se loguer) : "Si pas encore logué"
+(Sélectionner Groupe) ..> delete_group : << include >>
+(Vérifier Droits Gestionnaire) ..> delete_group : << include >>
+(Notifier Membres et Fermer Groupe) <.. delete_group : << extends >>
+note top of (Notifier Membres et Fermer Groupe) : "Si la vérification est bonne"
+
+@enduml

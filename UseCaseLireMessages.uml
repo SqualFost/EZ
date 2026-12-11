@@ -1,0 +1,13 @@
+@startuml
+actor Utilisateur as User
+top to bottom direction
+usecase (Lire les messages d'un groupe) as read_msgs
+:User: -right- read_msgs
+(Se loguer) <.. read_msgs : << extends >>
+note top of (Se loguer) : "Si pas encore logué"
+(Vérifier Connexion au Groupe) ..> read_msgs : << include >>
+(Recevoir Messages via GroupeISY) ..> read_msgs : << include >>
+(Afficher dans Terminal AffichageISY) <.. read_msgs : << extends >>
+note top of (Afficher dans Terminal AffichageISY) : "Si AffichageISY actif"
+
+@enduml

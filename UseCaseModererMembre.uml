@@ -1,0 +1,13 @@
+@startuml
+actor Gestionnaire as Admin
+top to bottom direction
+usecase (Modérer un membre) as moderate
+:Admin: -right- moderate
+(Se loguer) <.. moderate : << extends >>
+note top of (Se loguer) : "Si pas encore logué"
+(Renseigner Membre et Groupe) ..> moderate : << include >>
+(Vérifier Droits et Membre) ..> moderate : << include >>
+(Exclure et Bannir Membre) <.. moderate : << extends >>
+note top of (Exclure et Bannir Membre) : "Si la vérification est bonne"
+
+@enduml
