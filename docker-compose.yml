@@ -1,0 +1,72 @@
+services:
+  serveur:
+    build: .
+    image: isy-app:latest
+    command: ["./ServeurISY", "docker/serveur.conf"]
+    stop_signal: SIGINT
+    networks:
+      isy_net:
+        ipv4_address: 172.28.0.10
+
+  client-franck:
+    image: isy-app:latest
+    depends_on:
+      - serveur
+    command: ["./ClientISY", "docker/client_franck.conf"]
+    environment:
+      - ISY_NO_TERMINAL=1
+    stdin_open: true
+    tty: true
+    stop_signal: SIGINT
+    networks:
+      isy_net:
+        ipv4_address: 172.28.0.11
+
+  client-ludovic:
+    image: isy-app:latest
+    depends_on:
+      - serveur
+    command: ["./ClientISY", "docker/client_ludovic.conf"]
+    environment:
+      - ISY_NO_TERMINAL=1
+    stdin_open: true
+    tty: true
+    stop_signal: SIGINT
+    networks:
+      isy_net:
+        ipv4_address: 172.28.0.12
+
+  client-bertrand:
+    image: isy-app:latest
+    depends_on:
+      - serveur
+    command: ["./ClientISY", "docker/client_bertrand.conf"]
+    environment:
+      - ISY_NO_TERMINAL=1
+    stdin_open: true
+    tty: true
+    stop_signal: SIGINT
+    networks:
+      isy_net:
+        ipv4_address: 172.28.0.13
+
+  client-sophie:
+    image: isy-app:latest
+    depends_on:
+      - serveur
+    command: ["./ClientISY", "docker/client_sophie.conf"]
+    environment:
+      - ISY_NO_TERMINAL=1
+    stdin_open: true
+    tty: true
+    stop_signal: SIGINT
+    networks:
+      isy_net:
+        ipv4_address: 172.28.0.14
+
+networks:
+  isy_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

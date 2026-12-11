@@ -89,3 +89,28 @@ Des profils prêts à l'emploi sont fournis pour tester plusieurs clients en loc
 3. Arrêt propre :
 
 Utiliser `CTRL-C` (`SIGINT`) sur `ServeurISY` ou `ClientISY` pour fermer proprement les sockets, nettoyer les ressources IPC (SHM / sémaphores) et attendre la terminaison des processus fils.
+
+## Exécution distribuée avec Docker
+
+Une configuration multi-conteneurs (`Dockerfile`, `docker-compose.yml`, `docker/*.conf`) permet de compiler sous Linux (`debian:bookworm-slim`) et d'exécuter `ServeurISY` ainsi que 4 clients distincts en UDP/UNICAST sur le sous-réseau bridge `172.28.0.0/24` :
+- `serveur` : `172.28.0.10` (`docker/serveur.conf`)
+- `client-franck` : `172.28.0.11` (`docker/client_franck.conf`)
+- `client-ludovic` : `172.28.0.12` (`docker/client_ludovic.conf`)
+- `client-bertrand` : `172.28.0.13` (`docker/client_bertrand.conf`)
+- `client-sophie` : `172.28.0.14` (`docker/client_sophie.conf`)
+
+Construire l'image et lancer le serveur puis les clients en mode headless (`ISY_NO_TERMINAL=1`, journaux `AffichageISY` dans `/tmp/affichage_<login>_<groupe>.log` dans chaque conteneur) :
+
+```bash
+docker compose build
+docker compose up -d serveur
+docker compose run --rm client-franck
+# Dans d'autres terminaux :
+docker compose run --rm client-ludovic
+docker compose run --rm client-bertrand
+docker compose run --rm client-sophie
+# Ou démarrer tous les conteneurs puis s'y attacher :
+docker compose up -d
+# Nettoyage complet :
+docker compose down -v
+```
