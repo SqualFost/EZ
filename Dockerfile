@@ -11,11 +11,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY Makefile Commun.h ServeurISY.c GroupeISY.c ClientISY.c AffichageISY.c ./
+COPY Makefile ./
+COPY include/ ./include/
+COPY src/ ./src/
+COPY config/ ./config/
 COPY docker/ ./docker/
 
 RUN make clean && make
 
 ENV ISY_NO_TERMINAL=1
 
-CMD ["./ServeurISY", "docker/serveur.conf"]
+CMD ["./bin/ServeurISY", "docker/serveur.conf"]

@@ -57,7 +57,9 @@ dkms.conf
 
 .DS_Store
 
-# ISY compiled executables
+# ISY build output and legacy root binaries
+bin/
+build/
 ServeurISY
 GroupeISY
 ClientISY

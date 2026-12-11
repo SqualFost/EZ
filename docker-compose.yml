@@ -2,7 +2,7 @@ services:
   serveur:
     build: .
     image: isy-app:latest
-    command: ["./ServeurISY", "docker/serveur.conf"]
+    command: ["./bin/ServeurISY", "docker/serveur.conf"]
     stop_signal: SIGINT
     networks:
       isy_net:
@@ -12,7 +12,7 @@ services:
     image: isy-app:latest
     depends_on:
       - serveur
-    command: ["./ClientISY", "docker/client_franck.conf"]
+    command: ["./bin/ClientISY", "docker/client_franck.conf"]
     environment:
       - ISY_NO_TERMINAL=1
     stdin_open: true
@@ -26,7 +26,7 @@ services:
     image: isy-app:latest
     depends_on:
       - serveur
-    command: ["./ClientISY", "docker/client_ludovic.conf"]
+    command: ["./bin/ClientISY", "docker/client_ludovic.conf"]
     environment:
       - ISY_NO_TERMINAL=1
     stdin_open: true
@@ -40,7 +40,7 @@ services:
     image: isy-app:latest
     depends_on:
       - serveur
-    command: ["./ClientISY", "docker/client_bertrand.conf"]
+    command: ["./bin/ClientISY", "docker/client_bertrand.conf"]
     environment:
       - ISY_NO_TERMINAL=1
     stdin_open: true
@@ -54,7 +54,7 @@ services:
     image: isy-app:latest
     depends_on:
       - serveur
-    command: ["./ClientISY", "docker/client_sophie.conf"]
+    command: ["./bin/ClientISY", "docker/client_sophie.conf"]
     environment:
       - ISY_NO_TERMINAL=1
     stdin_open: true

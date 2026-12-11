@@ -2,6 +2,37 @@
 
 static volatile sig_atomic_t g_iStop = 0;
 
+/* Construit le chemin absolu de GroupeISY a partir du repertoire courant ou argv[0] */
+static void serveurResoudreExeGroupe(const char *cpArgv0, char *cpDest, size_t szDest)
+{
+    char cpCwd[TAILLE_CONF_PATH];
+    char cpDir[TAILLE_CONF_PATH];
+    char *cpSlash;
+
+    if (getcwd(cpCwd, sizeof(cpCwd)) == NULL) {
+        isy_copier_chaine(cpDest, "./GroupeISY", szDest);
+        return;
+    }
+
+    if (cpArgv0 != NULL && strchr(cpArgv0, '/') != NULL) {
+        isy_copier_chaine(cpDir, cpArgv0, sizeof(cpDir));
+        cpSlash = strrchr(cpDir, '/');
+        if (cpSlash != NULL) {
+            *cpSlash = '\0';
+            if (cpDir[0] == '/') {
+                snprintf(cpDest, szDest, "%s/GroupeISY", cpDir);
+            } else if (cpDir[0] != '\0') {
+                snprintf(cpDest, szDest, "%s/%s/GroupeISY", cpCwd, cpDir);
+            } else {
+                snprintf(cpDest, szDest, "/GroupeISY");
+            }
+            return;
+        }
+    }
+
+    snprintf(cpDest, szDest, "%s/GroupeISY", cpCwd);
+}
+
 /* Gestionnaire de signal minimaliste (SIGINT / SIGTERM) */
 static void gestionnaire_arret(int iSig)
 {
@@ -369,6 +400,7 @@ static void traiter_lis(int iSock, int iSemid, SHM_SRV *pstShm,
 /* Traite ORDRE_CRE : cree un groupe en SHM_SRV et lance GroupeISY */
 static void traiter_cre(int iSock, int iShmid, int iSemid, SHM_SRV *pstShm,
                         const ConfigServeur *pstConf,
+                        const char *cpExeGroupe,
                         const struct_message *pstMsg,
                         const struct sockaddr_in *pstCliAddr)
 {
@@ -489,7 +521,7 @@ static void traiter_cre(int iSock, int iShmid, int iSemid, SHM_SRV *pstShm,
 
     case 0:
         close(iSock);
-        execl("./GroupeISY", "GroupeISY", szShmid, szSemid, szSlot, (char *)NULL);
+        execl(cpExeGroupe, "GroupeISY", szShmid, szSemid, szSlot, (char *)NULL);
         perror("Erreur execl GroupeISY");
         _exit(127);
 
@@ -1105,6 +1137,7 @@ static void arreter_serveur(int iSock, int iShmid, int iSemid, SHM_SRV *pstShm)
 int main(int argc, char **argv)
 {
     const char *cpFichierConf;
+    char cpExeGroupe[TAILLE_CONF_PATH];
     ConfigServeur stConf;
     int iSock;
     int iShmid;
@@ -1117,10 +1150,14 @@ int main(int argc, char **argv)
     ssize_t iRecus;
     int i;
 
-    cpFichierConf = "serveur.conf";
+    cpFichierConf = "config/serveur.conf";
     if (argc > 1) {
         cpFichierConf = argv[1];
+    } else if (access(cpFichierConf, F_OK) != 0 && access("serveur.conf", F_OK) == 0) {
+        cpFichierConf = "serveur.conf";
     }
+
+    serveurResoudreExeGroupe(argv[0], cpExeGroupe, sizeof(cpExeGroupe));
 
     if (isy_lire_conf_serveur(cpFichierConf, &stConf) == -1) {
         exit(1);
@@ -1223,7 +1260,8 @@ int main(int argc, char **argv)
         } else if (strcmp(stMsg.Ordre, ORDRE_LIS) == 0) {
             traiter_lis(iSock, iSemid, pstShm, &stMsg, &stCliAddr);
         } else if (strcmp(stMsg.Ordre, ORDRE_CRE) == 0) {
-            traiter_cre(iSock, iShmid, iSemid, pstShm, &stConf, &stMsg, &stCliAddr);
+            traiter_cre(iSock, iShmid, iSemid, pstShm, &stConf, cpExeGroupe,
+                        &stMsg, &stCliAddr);
         } else if (strcmp(stMsg.Ordre, ORDRE_REJ) == 0) {
             traiter_rej(iSock, iSemid, pstShm, &stConf, &stMsg, &stCliAddr,
                         cpSenderIp, iSenderPort);

@@ -1461,9 +1461,11 @@ int main(int argc, char **argv)
     stCtx.iPipeReadFd = -1;
     stCtx.iPidRecepteur = -1;
 
-    cpFichierConf = "client.conf";
+    cpFichierConf = "config/client.conf";
     if (argc > 1) {
         cpFichierConf = argv[1];
+    } else if (access(cpFichierConf, F_OK) != 0 && access("client.conf", F_OK) == 0) {
+        cpFichierConf = "client.conf";
     }
 
     clientResoudreExeAffichage(argv[0], stCtx.cpExeAffichage, sizeof(stCtx.cpExeAffichage));

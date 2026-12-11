@@ -1,34 +1,36 @@
 CC=gcc
-CFLAGS=-Wall -Wextra -g
+CFLAGS=-Wall -Wextra -g -Iinclude
 LDFLAGS=
-EXE=ServeurISY GroupeISY ClientISY AffichageISY
-OBJS=ServeurISY.o GroupeISY.o ClientISY.o AffichageISY.o
 
-all: $(EXE)
+SRC_DIR=src
+INC_DIR=include
+BUILD_DIR=build
+BIN_DIR=bin
 
-ServeurISY: ServeurISY.o
-	$(CC) -o ServeurISY ServeurISY.o $(LDFLAGS)
+EXE=$(BIN_DIR)/ServeurISY $(BIN_DIR)/GroupeISY $(BIN_DIR)/ClientISY $(BIN_DIR)/AffichageISY
+OBJS=$(BUILD_DIR)/ServeurISY.o $(BUILD_DIR)/GroupeISY.o $(BUILD_DIR)/ClientISY.o $(BUILD_DIR)/AffichageISY.o
 
-ServeurISY.o: ServeurISY.c Commun.h
-	$(CC) -c ServeurISY.c $(CFLAGS)
+.PHONY: all clean
 
-GroupeISY: GroupeISY.o
-	$(CC) -o GroupeISY GroupeISY.o $(LDFLAGS)
+all: $(BUILD_DIR) $(BIN_DIR) $(EXE)
 
-GroupeISY.o: GroupeISY.c Commun.h
-	$(CC) -c GroupeISY.c $(CFLAGS)
+$(BUILD_DIR) $(BIN_DIR):
+	mkdir -p $@
 
-ClientISY: ClientISY.o
-	$(CC) -o ClientISY ClientISY.o $(LDFLAGS)
+$(BIN_DIR)/ServeurISY: $(BUILD_DIR)/ServeurISY.o | $(BIN_DIR)
+	$(CC) -o $@ $< $(LDFLAGS)
 
-ClientISY.o: ClientISY.c Commun.h
-	$(CC) -c ClientISY.c $(CFLAGS)
+$(BIN_DIR)/GroupeISY: $(BUILD_DIR)/GroupeISY.o | $(BIN_DIR)
+	$(CC) -o $@ $< $(LDFLAGS)
 
-AffichageISY: AffichageISY.o
-	$(CC) -o AffichageISY AffichageISY.o $(LDFLAGS)
+$(BIN_DIR)/ClientISY: $(BUILD_DIR)/ClientISY.o | $(BIN_DIR)
+	$(CC) -o $@ $< $(LDFLAGS)
 
-AffichageISY.o: AffichageISY.c Commun.h
-	$(CC) -c AffichageISY.c $(CFLAGS)
+$(BIN_DIR)/AffichageISY: $(BUILD_DIR)/AffichageISY.o | $(BIN_DIR)
+	$(CC) -o $@ $< $(LDFLAGS)
+
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c $(INC_DIR)/Commun.h | $(BUILD_DIR)
+	$(CC) -c $< -o $@ $(CFLAGS)
 
 clean:
-	rm -f $(OBJS) $(EXE)
+	rm -rf $(BUILD_DIR) $(BIN_DIR)
