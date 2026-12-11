@@ -1,12 +1,12 @@
 # Document de Conception Technique — Projet ISY (I Seek You)
 
-Ce document décrit l'architecture logicielle, le protocole réseau UDP, le modèle de mémoire partagée (SHM) et de synchronisation par sémaphores System V définis dans `Commun.h`, conformément à `Enonce_ISY.pdf` (Figure 3 — Objectif 2), à l'Issue #12 (*Fusionner deux groupes*) et à l'Issue #13 (*Fonctionnalité novatrice*).
+Ce document décrit l'architecture logicielle, le protocole réseau UDP, le modèle de mémoire partagée (SHM) et de synchronisation par sémaphores System V définis dans `include/Commun.h`, conformément à `Enonce_ISY.pdf` (Figure 3 — Objectif 2), à l'Issue #12 (*Fusionner deux groupes*) et à l'Issue #13 (*Fonctionnalité novatrice*).
 
 ---
 
 ## 1. Architecture logicielle (Figure 3)
 
-Le système repose sur 4 exécutables compilés depuis `ServeurISY.c`, `GroupeISY.c`, `ClientISY.c` et `AffichageISY.c`, partageant un unique en-tête `Commun.h`.
+Le système repose sur 4 exécutables compilés dans `bin/` depuis `src/ServeurISY.c`, `src/GroupeISY.c`, `src/ClientISY.c` et `src/AffichageISY.c` (objets dans `build/`), partageant un unique en-tête `include/Commun.h`.
 
 ```mermaid
 flowchart LR
@@ -49,15 +49,15 @@ flowchart LR
 
 1. **Séparation réseau / affichage côté client** : `AffichageISY` n'ouvre aucune socket réseau. Tout le trafic UDP transite par `ClientISY`, qui dépose les messages reçus dans `SHM_Client` et réveille le(s) processus `AffichageISY` concernés.
 2. **Isolation multi-clients sur une même machine** :
-   - Chaque `ClientISY` écoute sur son propre port UDP (`CLIENT_PORT`, ex. `6001..6004` via `client_*.conf`).
-   - Chaque `ClientISY` alloue sa propre `SHM_Client` et son jeu de sémaphores `sem_cli` en `IPC_PRIVATE` et passe `iShmid`, `iSemid` et l'indice `iSlot` en arguments à `AffichageISY` lors du lancement du terminal dédié (`TERMINAL=auto` : `Terminal.app` sous macOS ou `xterm` sous Linux). Cela élimine toute collision de clés `ftok` et toute dépendance au répertoire courant du nouveau terminal.
-3. **Côté serveur** : `ServeurISY` crée `SHM_SRV` et `sem_srv` (`IPC_PRIVATE`), les passe en arguments (`iShmid`, `iSemid`, `iSlotGroupe`) à chaque processus `GroupeISY` lancé par `fork()` + `execl()`, et écoute les commandes de contrôle sur `SERVER_PORT` (`8000` par défaut).
+   - Chaque `ClientISY` écoute sur son propre port UDP (`CLIENT_PORT`, ex. `6001..6004` via `config/client_*.conf`).
+   - Chaque `ClientISY` alloue sa propre `SHM_Client` et son jeu de sémaphores `sem_cli` en `IPC_PRIVATE` et passe `iShmid`, `iSemid` et l'indice `iSlot` en arguments à `bin/AffichageISY` (résolu relativement à `argv[0]`) lors du lancement du terminal dédié (`TERMINAL=auto` : `Terminal.app` sous macOS ou `xterm` sous Linux ; mode headless `/tmp/affichage_<login>_<groupe>.log` si `ISY_NO_TERMINAL=1` ou sans `DISPLAY` sous Linux). Cela élimine toute collision de clés `ftok` et toute dépendance au répertoire courant du nouveau terminal.
+3. **Côté serveur** : `ServeurISY` charge `config/serveur.conf` par défaut (avec repli sur `serveur.conf`), crée `SHM_SRV` et `sem_srv` (`IPC_PRIVATE`), les passe en arguments (`iShmid`, `iSemid`, `iSlotGroupe`) à chaque processus `bin/GroupeISY` (résolu relativement à `argv[0]`) lancé par `fork()` + `execl()`, et écoute les commandes de contrôle sur `SERVER_PORT` (`8000` par défaut).
 
 ---
 
 ## 2. Protocole réseau UDP (`struct_message`)
 
-Tous les échanges réseau utilisent `struct struct_message` définie dans `Commun.h` :
+Tous les échanges réseau utilisent `struct struct_message` définie dans `include/Commun.h` :
 
 | Champ | Type | Rôle |
 | :--- | :--- | :--- |
@@ -144,7 +144,7 @@ Pour respecter la Figure 3 (`Client_3` avec 2 terminaux `AffichageISY` attachés
 
 ### 3.3 Portabilité macOS / Linux et robustesse
 
-- `union semun` est protégé par `#if defined(__linux__)` dans `Commun.h` (déjà défini dans `<sys/sem.h>` sur macOS), et `isy_sem_setval` passe toujours une `union semun` complète (obligatoire sur ARM64 macOS).
+- `union semun` est protégé par `#if defined(__linux__)` dans `include/Commun.h` (déjà défini dans `<sys/sem.h>` sur macOS), et `isy_sem_setval` passe toujours une `union semun` complète (obligatoire sur ARM64 macOS).
 - `<sys/wait.h>` est utilisé partout (jamais `<wait.h>`).
 - `sigaction` sans `SA_RESTART` permet d'interrompre proprement les appels bloquants (`recvfrom`, `fgets`, `semop`) via un drapeau `volatile sig_atomic_t`. Les helpers de sémaphores et sockets gèrent `EINTR` proprement.
 
@@ -152,7 +152,7 @@ Pour respecter la Figure 3 (`Client_3` avec 2 terminaux `AffichageISY` attachés
 
 ## 4. Issue #12 : Fusionner deux groupes (`FUS` / `RED`)
 
-La fonctionnalité *Fusionner deux groupes* (présente dans `UseCaseGeneral.uml` et `UseCaseFusionnerGroupes.uml`) permet au modérateur de fusionner un groupe source `src` dans un groupe destination `dst`.
+La fonctionnalité *Fusionner deux groupes* (présente dans `docs/uml/UseCaseGeneral.uml` et `docs/uml/UseCaseFusionnerGroupes.uml`) permet au modérateur de fusionner un groupe source `src` dans un groupe destination `dst`.
 
 ### Préconditions vérifiées par `ServeurISY`
 

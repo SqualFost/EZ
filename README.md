@@ -4,24 +4,35 @@ Projet de messagerie instantanée en C reposant sur des sockets UDP, de la mémo
 
 ## Architecture des exécutables
 
-Le projet compile 4 programmes partageant les définitions de `Commun.h` :
+Le projet compile 4 programmes partageant les définitions de [`include/Commun.h`](include/Commun.h) :
 
-| Exécutable | Rôle |
-| :--- | :--- |
-| `ServeurISY` | Processus serveur principal : écoute sur le port configuré (8000 par défaut), gère les groupes (création, suppression, liste, connexion, déconnexion, modération) et communique avec les processus `GroupeISY` via SHM + sémaphores. |
-| `GroupeISY` | Processus lancé par `ServeurISY` pour chaque groupe actif : écoute sur un port dédié (`80xx`) et redistribue les messages aux membres du groupe. |
-| `ClientISY` | Interface en ligne de commande pour l'utilisateur : envoie les requêtes au serveur et les messages au(x) groupe(s) rejoint(s), lance un processus `AffichageISY` par groupe rejoint et communique avec lui via SHM. |
-| `AffichageISY` | Terminal d'affichage dédié à un groupe rejoint : affiche les messages reçus du processus `GroupeISY`. |
+| Exécutable | Source | Rôle |
+| :--- | :--- | :--- |
+| `bin/ServeurISY` | `src/ServeurISY.c` | Processus serveur principal : écoute sur le port configuré (8000 par défaut), gère les groupes (création, suppression, liste, connexion, déconnexion, modération, fusion) et communique avec les processus `GroupeISY` via SHM + sémaphores. |
+| `bin/GroupeISY` | `src/GroupeISY.c` | Processus lancé par `ServeurISY` pour chaque groupe actif : écoute sur un port dédié (`80xx`) et redistribue les messages, statistiques, historique et messages privés aux membres du groupe. |
+| `bin/ClientISY` | `src/ClientISY.c` | Interface en ligne de commande pour l'utilisateur : envoie les requêtes au serveur et les messages au(x) groupe(s) rejoint(s), lance un processus `AffichageISY` par groupe rejoint et communique avec lui via SHM. |
+| `bin/AffichageISY` | `src/AffichageISY.c` | Terminal d'affichage dédié à un groupe rejoint : affiche les messages, notifications, historique et messages privés reçus du processus `GroupeISY`. |
+
+## Structure du dépôt
+
+- `include/` : en-tête partagé (`Commun.h`).
+- `src/` : sources C (`ServeurISY.c`, `GroupeISY.c`, `ClientISY.c`, `AffichageISY.c`).
+- `config/` : fichiers de configuration locaux (`serveur.conf`, `client.conf`, `client_*.conf`).
+- `docker/`, `Dockerfile`, `docker-compose.yml` : configurations et orchestration pour les tests distribués multi-conteneurs (`docker/*.conf`).
+- `docs/uml/` : diagrammes de cas d'utilisation PlantUML (`.uml`) et rendus `.png`.
+- `build/` et `bin/` : répertoires générés lors de la compilation (`*.o` et exécutables).
+- `CONCEPTION.md` : architecture technique détaillée (protocole UDP, SHM, sémaphores, Issues #12 et #13).
+- `HANDOFF.md` : guide de reprise technique pour les développeurs et agents.
 
 ## Compilation
 
-Compiler l'ensemble des 4 exécutables avec `gcc -Wall -Wextra -g` :
+Compiler l'ensemble des 4 exécutables dans `bin/` (et les objets dans `build/`) avec `gcc -Wall -Wextra -g -Iinclude` :
 
 ```bash
 make
 ```
 
-Nettoyer les fichiers objets (`.o`) et les exécutables :
+Nettoyer les répertoires `build/` et `bin/` :
 
 ```bash
 make clean
@@ -37,7 +48,7 @@ make clean && make
 
 Les fichiers de configuration utilisent le format `CLE=VALEUR` (les lignes vides et les commentaires commençant par `#` sont ignorés).
 
-### Configuration serveur (`serveur.conf`)
+### Configuration serveur (`config/serveur.conf`)
 
 ```ini
 SERVER_IP=127.0.0.1
@@ -47,7 +58,7 @@ MAX_MEMBRES=20
 BASE_GROUPE_PORT=8001
 ```
 
-### Configuration client (`client.conf`, `client_<utilisateur>.conf`)
+### Configuration client (`config/client.conf`, `config/client_<utilisateur>.conf`)
 
 ```ini
 SERVER_IP=127.0.0.1
@@ -56,35 +67,44 @@ CLIENT_IP=127.0.0.1
 CLIENT_PORT=6001
 LOGIN=Franck
 PASSWORD=franck
+TERMINAL=auto
 ```
 
-Des profils prêts à l'emploi sont fournis pour tester plusieurs clients en local :
-- `client.conf` (par défaut si aucun argument n'est passé)
-- `client_franck.conf` (port `6001`)
-- `client_ludovic.conf` (port `6002`)
-- `client_bertrand.conf` (port `6003`)
-- `client_sophie.conf` (port `6004`)
+Des profils prêts à l'emploi sont fournis dans `config/` pour tester plusieurs clients en local :
+- `config/client.conf` (par défaut si aucun argument n'est passé, avec repli sur `client.conf`)
+- `config/client_franck.conf` (port `6001`)
+- `config/client_ludovic.conf` (port `6002`)
+- `config/client_bertrand.conf` (port `6003`)
+- `config/client_sophie.conf` (port `6004`)
+
+`TERMINAL=auto` ouvre `Terminal.app` sous macOS ou `xterm` sous Linux (bascule automatiquement en mode headless si `DISPLAY` est absent sous Linux ou si `ISY_NO_TERMINAL=1` est défini, avec journaux dans `/tmp/affichage_<login>_<groupe>.log`).
 
 ## Lancement
 
 1. Démarrer le serveur dans un premier terminal :
 
 ```bash
-./ServeurISY
-# ou avec un fichier de configuration spécifique :
-./ServeurISY serveur.conf
+./bin/ServeurISY config/serveur.conf
+# ou sans argument (charge config/serveur.conf par défaut) :
+./bin/ServeurISY
 ```
 
 2. Démarrer un ou plusieurs clients dans des terminaux distincts :
 
 ```bash
-./ClientISY client_franck.conf
-./ClientISY client_ludovic.conf
-./ClientISY client_bertrand.conf
-./ClientISY client_sophie.conf
+./bin/ClientISY config/client_franck.conf
+./bin/ClientISY config/client_ludovic.conf
+./bin/ClientISY config/client_bertrand.conf
+./bin/ClientISY config/client_sophie.conf
 ```
 
-(Sans argument, `./ClientISY` charge `client.conf`.)
+(Sans argument, `./bin/ClientISY` charge `config/client.conf`. Les binaires `GroupeISY` et `AffichageISY` sont automatiquement résolus dans le même répertoire que l'exécutable appelant, soit `bin/`.)
+
+Pour tester en mode headless sans ouvrir de fenêtre de terminal :
+
+```bash
+ISY_NO_TERMINAL=1 ./bin/ClientISY config/client_franck.conf
+```
 
 3. Arrêt propre :
 
@@ -92,7 +112,7 @@ Utiliser `CTRL-C` (`SIGINT`) sur `ServeurISY` ou `ClientISY` pour fermer proprem
 
 ## Exécution distribuée avec Docker
 
-Une configuration multi-conteneurs (`Dockerfile`, `docker-compose.yml`, `docker/*.conf`) permet de compiler sous Linux (`debian:bookworm-slim`) et d'exécuter `ServeurISY` ainsi que 4 clients distincts en UDP/UNICAST sur le sous-réseau bridge `172.28.0.0/24` :
+Une configuration multi-conteneurs (`Dockerfile`, `docker-compose.yml`, `docker/*.conf`) permet de compiler sous Linux (`debian:bookworm-slim`) les binaires dans `/app/bin/` et d'exécuter `./bin/ServeurISY` ainsi que 4 clients `./bin/ClientISY` distincts en UDP/UNICAST sur le sous-réseau bridge `172.28.0.0/24` :
 - `serveur` : `172.28.0.10` (`docker/serveur.conf`)
 - `client-franck` : `172.28.0.11` (`docker/client_franck.conf`)
 - `client-ludovic` : `172.28.0.12` (`docker/client_ludovic.conf`)
