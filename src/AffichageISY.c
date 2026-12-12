@@ -1,4 +1,4 @@
-#include "Commun.h"
+#include "../include/Commun.h"
 
 static volatile sig_atomic_t g_iStop = 0;
 

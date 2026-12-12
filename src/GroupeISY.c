@@ -1,4 +1,4 @@
-#include "Commun.h"
+#include "../include/Commun.h"
 
 #define MAX_ENVOIS_ACTION (2 * MAX_MEMBRES_GRP + MAX_HISTORIQUE)
 #define SELECT_TIMEOUT_US 200000
