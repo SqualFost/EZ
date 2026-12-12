@@ -106,6 +106,8 @@ Pour tester en mode headless sans ouvrir de fenêtre de terminal :
 ISY_NO_TERMINAL=1 ./bin/ClientISY config/client_franck.conf
 ```
 
+> **Affichage temps réel intégré** : pendant un dialogue actif (`Message : ` / `Commande : `), les messages, notifications, l'historique, les messages privés et les fusions concernant le groupe actif sont affichés en direct à la fois dans le terminal `AffichageISY` dédié et directement dans le terminal `ClientISY`.
+
 3. Arrêt propre :
 
 Utiliser `CTRL-C` (`SIGINT`) sur `ServeurISY` ou `ClientISY` pour fermer proprement les sockets, nettoyer les ressources IPC (SHM / sémaphores) et attendre la terminaison des processus fils.
@@ -119,7 +121,7 @@ Une configuration multi-conteneurs (`Dockerfile`, `docker-compose.yml`, `docker/
 - `client-bertrand` : `172.28.0.13` (`docker/client_bertrand.conf`)
 - `client-sophie` : `172.28.0.14` (`docker/client_sophie.conf`)
 
-Construire l'image et lancer le serveur puis les clients en mode headless (`ISY_NO_TERMINAL=1`, journaux `AffichageISY` dans `/tmp/affichage_<login>_<groupe>.log` dans chaque conteneur) :
+Construire l'image et lancer le serveur puis les clients en mode headless (`ISY_NO_TERMINAL=1`, les messages entrants sont affichés directement dans le terminal `ClientISY` actif et également enregistrés par `AffichageISY` dans `/tmp/affichage_<login>_<groupe>.log` dans chaque conteneur) :
 
 ```bash
 docker compose build

@@ -13,6 +13,7 @@ typedef struct {
     int                iSemid;
     SHM_Client        *pstShm;
     int                iPipeReadFd;
+    int                iDisplayReadFd;
     pid_t              iPidRecepteur;
     struct sockaddr_in stAddrServeur;
     ConfigClient       stConf;
@@ -57,30 +58,204 @@ static void clientResoudreExeAffichage(const char *cpArgv0, char *cpDest, size_t
     snprintf(cpDest, szDest, "%s/AffichageISY", cpCwd);
 }
 
-/* Lit une ligne sur stdin ; retourne 0 OK, 1 trop longue, -1 EINTR, -2 EOF/erreur */
+/* Lit une ligne sur stdin sans bufferisation stdio ; retourne 0 OK, 1 trop longue, -1 EINTR, -2 EOF/erreur */
 static int clientLireLigne(char *cpBuf, size_t szBuf)
 {
-    int iCh;
+    size_t szPos;
+    char cCh;
+    ssize_t iLus;
+    int iTropLong;
 
-    if (fgets(cpBuf, (int)szBuf, stdin) == NULL) {
-        if (feof(stdin)) {
-            return -2;
-        }
-        if (errno == EINTR) {
-            return -1;
-        }
+    if (cpBuf == NULL || szBuf == 0) {
         return -2;
     }
 
-    if (strchr(cpBuf, '\n') == NULL) {
-        do {
-            iCh = getchar();
-        } while (iCh != '\n' && iCh != EOF);
-        return 1;
+    szPos = 0;
+    iTropLong = 0;
+
+    while (1) {
+        iLus = read(STDIN_FILENO, &cCh, 1);
+        if (iLus == -1) {
+            if (errno == EINTR) {
+                if (g_iStop || (szPos == 0 && !iTropLong)) {
+                    return -1;
+                }
+                continue;
+            }
+            return -2;
+        }
+        if (iLus == 0) {
+            if (szPos == 0 && !iTropLong) {
+                return -2;
+            }
+            break;
+        }
+        if (cCh == '\n') {
+            break;
+        }
+        if (szPos + 1 < szBuf) {
+            cpBuf[szPos++] = cCh;
+        } else {
+            iTropLong = 1;
+        }
     }
 
+    cpBuf[szPos] = '\0';
+    if (iTropLong) {
+        return 1;
+    }
     cpBuf[strcspn(cpBuf, "\r\n")] = '\0';
     return 0;
+}
+
+/* Ecrit un ClientEvent sur le pipe d'affichage sans bloquer la reception UDP */
+static void clientDisplayPipeEcrire(int iFd, const ClientEvent *pstEv)
+{
+    const char *cpPtr;
+    size_t szReste;
+    ssize_t iEcrits;
+
+    if (iFd < 0 || pstEv == NULL) {
+        return;
+    }
+
+    cpPtr = (const char *)pstEv;
+    szReste = sizeof(*pstEv);
+    while (szReste > 0) {
+        iEcrits = write(iFd, cpPtr, szReste);
+        if (iEcrits == -1) {
+            if (errno == EINTR) {
+                if (g_iStop) {
+                    return;
+                }
+                continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (szReste == sizeof(*pstEv)) {
+                    return;
+                }
+                usleep(1000);
+                continue;
+            }
+            return;
+        }
+        cpPtr += iEcrits;
+        szReste -= (size_t)iEcrits;
+    }
+}
+
+/* Lit exactement sizeof(ClientEvent) octets depuis le pipe d'affichage */
+static int clientDisplayPipeLire(int iFd, ClientEvent *pstEv)
+{
+    char *cpPtr;
+    size_t szReste;
+    ssize_t iLus;
+
+    if (iFd < 0 || pstEv == NULL) {
+        return -1;
+    }
+
+    cpPtr = (char *)pstEv;
+    szReste = sizeof(*pstEv);
+    while (szReste > 0) {
+        iLus = read(iFd, cpPtr, szReste);
+        if (iLus == -1) {
+            if (errno == EINTR) {
+                if (g_iStop) {
+                    return -1;
+                }
+                continue;
+            }
+            perror("Erreur read pipe affichage");
+            return -1;
+        }
+        if (iLus == 0) {
+            return -1;
+        }
+        cpPtr += iLus;
+        szReste -= (size_t)iLus;
+    }
+    return 0;
+}
+
+/* Vide d'eventuels evenements en attente dans le pipe d'affichage */
+static void clientDrainerDisplayPipe(int iDisplayReadFd)
+{
+    ClientEvent stDiscard;
+    fd_set stReadFds;
+    struct timeval stTv;
+    int iSel;
+
+    if (iDisplayReadFd < 0) {
+        return;
+    }
+
+    while (!g_iStop) {
+        FD_ZERO(&stReadFds);
+        FD_SET(iDisplayReadFd, &stReadFds);
+        stTv.tv_sec = 0;
+        stTv.tv_usec = 0;
+
+        iSel = select(iDisplayReadFd + 1, &stReadFds, NULL, NULL, &stTv);
+        if (iSel == -1) {
+            if (errno == EINTR) {
+                if (g_iStop) {
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+        if (iSel == 0) {
+            break;
+        }
+        if (clientDisplayPipeLire(iDisplayReadFd, &stDiscard) != 0) {
+            break;
+        }
+    }
+}
+
+/* Lit une ligne sur stdin au menu principal tout en drainant iDisplayPipe */
+static int clientLireLigneMenu(int iDisplayReadFd, char *cpBuf, size_t szBuf)
+{
+    fd_set stReadFds;
+    ClientEvent stDiscard;
+    int iMaxFd;
+    int iSel;
+
+    if (iDisplayReadFd < 0) {
+        return clientLireLigne(cpBuf, szBuf);
+    }
+
+    while (!g_iStop) {
+        FD_ZERO(&stReadFds);
+        FD_SET(STDIN_FILENO, &stReadFds);
+        if (iDisplayReadFd >= 0) {
+            FD_SET(iDisplayReadFd, &stReadFds);
+        }
+        iMaxFd = (STDIN_FILENO > iDisplayReadFd) ? STDIN_FILENO : iDisplayReadFd;
+
+        iSel = select(iMaxFd + 1, &stReadFds, NULL, NULL, NULL);
+        if (iSel == -1) {
+            if (errno == EINTR) {
+                return -1;
+            }
+            perror("Erreur select menu client");
+            return -2;
+        }
+
+        if (iDisplayReadFd >= 0 && FD_ISSET(iDisplayReadFd, &stReadFds)) {
+            if (clientDisplayPipeLire(iDisplayReadFd, &stDiscard) != 0) {
+                iDisplayReadFd = -1;
+            }
+        }
+
+        if (FD_ISSET(STDIN_FILENO, &stReadFds)) {
+            return clientLireLigne(cpBuf, szBuf);
+        }
+    }
+
+    return -1;
 }
 
 /* Ecrit exactement sizeof(struct_message) octets sur le pipe interne */
@@ -242,9 +417,11 @@ static int clientNotifFinParticipation(const char *cpTexte, const char *cpLogin,
 }
 
 /* Processus fils recepteur UDP : unique lecteur de la socket client */
-static void boucleRecepteurUdp(int iSock, int iPipeWriteFd, int iSemid, SHM_Client *pstShm)
+static void boucleRecepteurUdp(int iSock, int iPipeWriteFd, int iDisplayWriteFd,
+                               int iSemid, SHM_Client *pstShm)
 {
     struct_message stMsg;
+    ClientEvent stEvDisplay;
     struct sockaddr_in stSrc;
     ssize_t iRecus;
     int iIdx;
@@ -319,6 +496,7 @@ static void boucleRecepteurUdp(int iSock, int iPipeWriteFd, int iSemid, SHM_Clie
             if (pstShm->iCount < SHM_EVENT_BUF) {
                 pstShm->iCount++;
             }
+            stEvDisplay = pstShm->stEvents[iIdx];
 
             if (strcmp(stMsg.Ordre, ORDRE_NOT) == 0) {
                 iEstFin = clientNotifFinParticipation(stMsg.Texte, pstShm->cpNomClient, stMsg.Groupe);
@@ -349,6 +527,8 @@ static void boucleRecepteurUdp(int iSock, int iPipeWriteFd, int iSemid, SHM_Clie
                     isy_sem_v(iSemid, SEM_CLI_SLOT_BASE + iSlot);
                 }
             }
+
+            clientDisplayPipeEcrire(iDisplayWriteFd, &stEvDisplay);
         }
     }
 }
@@ -606,209 +786,405 @@ static int clientAuthentifier(ClientContexte *pstCtx)
     return -1;
 }
 
-/* Boucle de dialogue sur un groupe rejoint (slot actif) */
-static int clientBoucleDialogue(ClientContexte *pstCtx, int iSlot)
+/* Affiche le prompt de saisie du dialogue actif */
+static void clientAfficherPromptDialogue(int iModeCmd)
+{
+    if (iModeCmd) {
+        printf("Commande : ");
+    } else {
+        printf("Message : ");
+    }
+    fflush(stdout);
+}
+
+/* Lit l'etat courant d'un slot AffichageISY sous mutex */
+static void clientLireEtatSlot(ClientContexte *pstCtx, int iSlot,
+                               int *piPortActuel, char *cpGroupeActuel,
+                               size_t szGroupeActuel)
+{
+    *piPortActuel = 0;
+    if (cpGroupeActuel != NULL && szGroupeActuel > 0) {
+        cpGroupeActuel[0] = '\0';
+    }
+
+    if (isy_sem_p(pstCtx->iSemid, SEM_CLI_MUTEX) != -1) {
+        if (pstCtx->pstShm->stSlots[iSlot].iActif &&
+            !pstCtx->pstShm->stSlots[iSlot].iFermerSlot) {
+            *piPortActuel = pstCtx->pstShm->stSlots[iSlot].iPortGroupe;
+            if (cpGroupeActuel != NULL && szGroupeActuel > 0) {
+                isy_copier_chaine(cpGroupeActuel,
+                                  pstCtx->pstShm->stSlots[iSlot].cpGroupe,
+                                  szGroupeActuel);
+            }
+        }
+        isy_sem_v(pstCtx->iSemid, SEM_CLI_MUTEX);
+    }
+}
+
+/* Formate un evenement recu sur iDisplayPipe s'il concerne le groupe actif */
+static int clientAfficherEventDialogue(const ClientEvent *pstEv,
+                                       char *cpGroupeActuel,
+                                       size_t szGroupeActuel,
+                                       int *piPortActuel,
+                                       int *piPromptEfface,
+                                       int iIsTty)
+{
+    if (strcmp(pstEv->cpGroupe, cpGroupeActuel) != 0) {
+        return 0;
+    }
+
+    if (!(*piPromptEfface)) {
+        if (iIsTty) {
+            printf("\r\033[K");
+        } else {
+            printf("\n");
+        }
+        *piPromptEfface = 1;
+    }
+
+    if (strcmp(pstEv->cpOrdre, ORDRE_MES) == 0) {
+        printf("Message de %s : %s\n", pstEv->cpEmetteur, pstEv->cpTexte);
+    } else if (strcmp(pstEv->cpOrdre, ORDRE_NOT) == 0) {
+        printf("%s\n", pstEv->cpTexte);
+    } else if (strcmp(pstEv->cpOrdre, ORDRE_HIS) == 0) {
+        if (pstEv->iNouveauPort == 1) {
+            printf("[Historique] %s\n", pstEv->cpTexte);
+        } else {
+            printf("[Historique] Message de %s : %s\n",
+                   pstEv->cpEmetteur, pstEv->cpTexte);
+        }
+    } else if (strcmp(pstEv->cpOrdre, ORDRE_PRV) == 0) {
+        printf("[Prive de %s] : %s\n", pstEv->cpEmetteur, pstEv->cpTexte);
+    } else if (strcmp(pstEv->cpOrdre, ORDRE_RED) == 0) {
+        isy_copier_chaine(cpGroupeActuel, pstEv->cpNouveauGroupe, szGroupeActuel);
+        if (pstEv->iNouveauPort > 0) {
+            *piPortActuel = pstEv->iNouveauPort;
+        }
+        printf("[Fusion] Groupe redirige vers %s (moderateur %s)\n",
+               pstEv->cpNouveauGroupe, pstEv->cpNouveauMod);
+    }
+
+    return 1;
+}
+
+/* Execute une ligne saisie dans le dialogue actif ; retourne 1 pour quitter, 0 sinon */
+static int clientExecuterLigneDialogue(ClientContexte *pstCtx, const char *cpLigneIn,
+                                       const char *cpGroupeActuel, int iPortActuel,
+                                       int *piModeCmd)
 {
     char cpLigne[CLIENT_INPUT_BUF];
-    char cpGroupeActuel[MAX_GROUPE_NOM];
     char cpPseudo[MAX_NOM];
     char cpCorps[CLIENT_INPUT_BUF];
-    int iPortActuel;
-    int iModeCmd;
-    int iRet;
     struct sockaddr_in stAddrGroupe;
     struct_message stReq;
     struct_message stRep;
     char *cpSep;
+    int iRet;
+
+    isy_copier_chaine(cpLigne, cpLigneIn, sizeof(cpLigne));
+
+    if (strcmp(cpLigne, "quit") == 0) {
+        return 1;
+    }
+    if (strcmp(cpLigne, "cmd") == 0) {
+        *piModeCmd = 1;
+        return 0;
+    }
+    if (strcmp(cpLigne, "msg") == 0) {
+        *piModeCmd = 0;
+        return 0;
+    }
+
+    memset(&stAddrGroupe, 0, sizeof(stAddrGroupe));
+    stAddrGroupe.sin_family = AF_INET;
+    stAddrGroupe.sin_port = htons((uint16_t)iPortActuel);
+    stAddrGroupe.sin_addr = pstCtx->stAddrServeur.sin_addr;
+
+    if (!(*piModeCmd)) {
+        if (cpLigne[0] == '@') {
+            cpSep = strpbrk(cpLigne + 1, " \t");
+            if (cpSep == NULL) {
+                printf("Format prive : @pseudo <message>\n");
+                return 0;
+            }
+            *cpSep = '\0';
+            isy_copier_chaine(cpPseudo, cpLigne + 1, sizeof(cpPseudo));
+            isy_copier_chaine(cpCorps, cpSep + 1, sizeof(cpCorps));
+            isy_trim(cpPseudo);
+            isy_trim(cpCorps);
+
+            if (cpPseudo[0] == '\0' || cpCorps[0] == '\0') {
+                printf("Format prive : @pseudo <message>\n");
+                return 0;
+            }
+            if (strlen(cpCorps) >= MAX_TEXTE) {
+                printf("Message trop long (max %d caracteres)\n", MAX_TEXTE - 1);
+                return 0;
+            }
+
+            clientInitMsg(pstCtx, &stReq, ORDRE_PRV);
+            isy_copier_chaine(stReq.Groupe, cpGroupeActuel, sizeof(stReq.Groupe));
+            isy_copier_chaine(stReq.Cible, cpPseudo, sizeof(stReq.Cible));
+            isy_copier_chaine(stReq.Texte, cpCorps, sizeof(stReq.Texte));
+
+            iRet = clientEnvoyerEtAttendre(pstCtx, &stAddrGroupe, &stReq, &stRep,
+                                           CLIENT_REPLY_TIMEOUT_SEC);
+            if (iRet == 1) {
+                printf("Erreur message prive : %s\n", stRep.Texte);
+            } else if (iRet == -2) {
+                printf("Groupe injoignable (timeout)\n");
+            }
+        } else {
+            if (strlen(cpLigne) >= MAX_TEXTE) {
+                printf("Message trop long (max %d caracteres)\n", MAX_TEXTE - 1);
+                return 0;
+            }
+
+            clientInitMsg(pstCtx, &stReq, ORDRE_MES);
+            isy_copier_chaine(stReq.Groupe, cpGroupeActuel, sizeof(stReq.Groupe));
+            isy_copier_chaine(stReq.Texte, cpLigne, sizeof(stReq.Texte));
+            isy_envoyer_udp(pstCtx->iSock, &stReq, &stAddrGroupe);
+        }
+        return 0;
+    }
+
+    /* Mode commande */
+    if (strcmp(cpLigne, "list") == 0) {
+        clientInitMsg(pstCtx, &stReq, ORDRE_LST);
+        isy_copier_chaine(stReq.Groupe, cpGroupeActuel, sizeof(stReq.Groupe));
+
+        iRet = clientEnvoyerEtAttendre(pstCtx, &stAddrGroupe, &stReq, &stRep,
+                                       CLIENT_REPLY_TIMEOUT_SEC);
+        if (iRet == 0) {
+            size_t szLen = strlen(stRep.Texte);
+            if (szLen == 0) {
+                printf("Aucun membre\n");
+            } else if (stRep.Texte[szLen - 1] == '\n') {
+                printf("%s", stRep.Texte);
+            } else {
+                printf("%s\n", stRep.Texte);
+            }
+        } else if (iRet == 1) {
+            printf("Erreur list : %s\n", stRep.Texte);
+        } else if (iRet == -2) {
+            printf("Groupe injoignable (timeout)\n");
+        }
+    } else if (strcmp(cpLigne, "stats") == 0) {
+        clientInitMsg(pstCtx, &stReq, ORDRE_STA);
+        isy_copier_chaine(stReq.Groupe, cpGroupeActuel, sizeof(stReq.Groupe));
+
+        iRet = clientEnvoyerEtAttendre(pstCtx, &stAddrGroupe, &stReq, &stRep,
+                                       CLIENT_REPLY_TIMEOUT_SEC);
+        if (iRet == 0) {
+            size_t szLen = strlen(stRep.Texte);
+            if (szLen > 0 && stRep.Texte[szLen - 1] == '\n') {
+                printf("%s", stRep.Texte);
+            } else {
+                printf("%s\n", stRep.Texte);
+            }
+        } else if (iRet == 1) {
+            printf("Erreur stats : %s\n", stRep.Texte);
+        } else if (iRet == -2) {
+            printf("Groupe injoignable (timeout)\n");
+        }
+    } else if (strncmp(cpLigne, "Delete ", 7) == 0 || strncmp(cpLigne, "delete ", 7) == 0) {
+        isy_copier_chaine(cpPseudo, cpLigne + 7, sizeof(cpPseudo));
+        isy_trim(cpPseudo);
+        if (cpPseudo[0] == '\0') {
+            printf("Usage : Delete <membre>\n");
+            return 0;
+        }
+
+        clientInitMsg(pstCtx, &stReq, ORDRE_DEL);
+        isy_copier_chaine(stReq.Groupe, cpGroupeActuel, sizeof(stReq.Groupe));
+        isy_copier_chaine(stReq.Cible, cpPseudo, sizeof(stReq.Cible));
+
+        iRet = clientEnvoyerEtAttendre(pstCtx, &pstCtx->stAddrServeur, &stReq, &stRep,
+                                       CLIENT_REPLY_TIMEOUT_SEC);
+        if (iRet == 1) {
+            printf("Erreur exclusion : %s\n", stRep.Texte);
+        } else if (iRet == -2) {
+            printf("Serveur injoignable (timeout)\n");
+        }
+    } else {
+        printf("Commande inconnue (disponibles : list, stats, Delete <membre>, msg, quit)\n");
+    }
+
+    return 0;
+}
+
+/* Boucle de dialogue sur un groupe rejoint (slot actif) avec affichage temps reel */
+static int clientBoucleDialogue(ClientContexte *pstCtx, int iSlot)
+{
+    char cpLigne[CLIENT_INPUT_BUF];
+    char cpGroupeActuel[MAX_GROUPE_NOM];
+    char cpGroupeTmp[MAX_GROUPE_NOM];
+    ClientEvent stEv;
+    fd_set stReadFds;
+    fd_set stDrainFds;
+    struct timeval stTvZero;
+    int iPortActuel;
+    int iModeCmd;
+    int iIsTty;
+    int iMaxFd;
+    int iSel;
+    int iPromptEfface;
+    int iExclu;
+    int iTropLong;
+    int iEofAttente;
+    size_t szPos;
+    ssize_t iLus;
+    char cCh;
 
     printf("Tapez quit pour revenir au menu, cmd pour entrer une commande, msg pour revenir aux messages\n");
     fflush(stdout);
 
+    clientLireEtatSlot(pstCtx, iSlot, &iPortActuel, cpGroupeActuel, sizeof(cpGroupeActuel));
+    if (iPortActuel <= 0 || cpGroupeActuel[0] == '\0') {
+        printf("Vous n etes plus membre du groupe %s\n", cpGroupeActuel);
+        return 0;
+    }
+
     iModeCmd = 0;
+    iIsTty = isatty(STDIN_FILENO);
+    szPos = 0;
+    iTropLong = 0;
+    iEofAttente = 0;
+
+    clientAfficherPromptDialogue(iModeCmd);
+
     while (!g_iStop) {
-        iPortActuel = 0;
-        cpGroupeActuel[0] = '\0';
-
-        if (isy_sem_p(pstCtx->iSemid, SEM_CLI_MUTEX) != -1) {
-            if (pstCtx->pstShm->stSlots[iSlot].iActif &&
-                !pstCtx->pstShm->stSlots[iSlot].iFermerSlot) {
-                iPortActuel = pstCtx->pstShm->stSlots[iSlot].iPortGroupe;
-                isy_copier_chaine(cpGroupeActuel, pstCtx->pstShm->stSlots[iSlot].cpGroupe,
-                                  sizeof(cpGroupeActuel));
+        FD_ZERO(&stReadFds);
+        FD_SET(STDIN_FILENO, &stReadFds);
+        iMaxFd = STDIN_FILENO;
+        if (pstCtx->iDisplayReadFd >= 0) {
+            FD_SET(pstCtx->iDisplayReadFd, &stReadFds);
+            if (pstCtx->iDisplayReadFd > iMaxFd) {
+                iMaxFd = pstCtx->iDisplayReadFd;
             }
-            isy_sem_v(pstCtx->iSemid, SEM_CLI_MUTEX);
         }
 
-        if (iPortActuel <= 0 || cpGroupeActuel[0] == '\0') {
-            printf("Vous n etes plus membre du groupe %s\n", cpGroupeActuel);
-            return 0;
-        }
-
-        if (iModeCmd) {
-            printf("Commande : ");
-        } else {
-            printf("Message : ");
-        }
-        fflush(stdout);
-
-        iRet = clientLireLigne(cpLigne, sizeof(cpLigne));
-        if (iRet == -2) {
-            return -2;
-        }
-        if (iRet == -1) {
-            continue;
-        }
-        if (iRet == 1) {
-            printf("Saisie trop longue (max %d caracteres)\n", MAX_TEXTE - 1);
-            continue;
-        }
-
-        isy_trim(cpLigne);
-        if (cpLigne[0] == '\0') {
-            continue;
-        }
-
-        /* Relire l'etat du slot apres la saisie (fusion / exclusion possible pendant l'attente) */
-        iPortActuel = 0;
-        if (isy_sem_p(pstCtx->iSemid, SEM_CLI_MUTEX) != -1) {
-            if (pstCtx->pstShm->stSlots[iSlot].iActif &&
-                !pstCtx->pstShm->stSlots[iSlot].iFermerSlot) {
-                iPortActuel = pstCtx->pstShm->stSlots[iSlot].iPortGroupe;
-                isy_copier_chaine(cpGroupeActuel, pstCtx->pstShm->stSlots[iSlot].cpGroupe,
-                                  sizeof(cpGroupeActuel));
+        iSel = select(iMaxFd + 1, &stReadFds, NULL, NULL, NULL);
+        if (iSel == -1) {
+            if (errno == EINTR) {
+                if (g_iStop) {
+                    break;
+                }
+                continue;
             }
-            isy_sem_v(pstCtx->iSemid, SEM_CLI_MUTEX);
-        }
-        if (iPortActuel <= 0) {
-            printf("Vous n etes plus membre du groupe %s\n", cpGroupeActuel);
-            return 0;
+            perror("Erreur select dialogue client");
+            return -1;
         }
 
-        if (strcmp(cpLigne, "quit") == 0) {
-            return 0;
-        }
-        if (strcmp(cpLigne, "cmd") == 0) {
-            iModeCmd = 1;
-            continue;
-        }
-        if (strcmp(cpLigne, "msg") == 0) {
-            iModeCmd = 0;
-            continue;
-        }
+        if (pstCtx->iDisplayReadFd >= 0 && FD_ISSET(pstCtx->iDisplayReadFd, &stReadFds)) {
+            iPromptEfface = 0;
+            iExclu = 0;
 
-        memset(&stAddrGroupe, 0, sizeof(stAddrGroupe));
-        stAddrGroupe.sin_family = AF_INET;
-        stAddrGroupe.sin_port = htons((uint16_t)iPortActuel);
-        stAddrGroupe.sin_addr = pstCtx->stAddrServeur.sin_addr;
-
-        if (!iModeCmd) {
-            if (cpLigne[0] == '@') {
-                cpSep = strpbrk(cpLigne + 1, " \t");
-                if (cpSep == NULL) {
-                    printf("Format prive : @pseudo <message>\n");
-                    continue;
-                }
-                *cpSep = '\0';
-                isy_copier_chaine(cpPseudo, cpLigne + 1, sizeof(cpPseudo));
-                isy_copier_chaine(cpCorps, cpSep + 1, sizeof(cpCorps));
-                isy_trim(cpPseudo);
-                isy_trim(cpCorps);
-
-                if (cpPseudo[0] == '\0' || cpCorps[0] == '\0') {
-                    printf("Format prive : @pseudo <message>\n");
-                    continue;
-                }
-                if (strlen(cpCorps) >= MAX_TEXTE) {
-                    printf("Message trop long (max %d caracteres)\n", MAX_TEXTE - 1);
-                    continue;
+            while (!g_iStop) {
+                if (clientDisplayPipeLire(pstCtx->iDisplayReadFd, &stEv) != 0) {
+                    close(pstCtx->iDisplayReadFd);
+                    pstCtx->iDisplayReadFd = -1;
+                    break;
                 }
 
-                clientInitMsg(pstCtx, &stReq, ORDRE_PRV);
-                isy_copier_chaine(stReq.Groupe, cpGroupeActuel, sizeof(stReq.Groupe));
-                isy_copier_chaine(stReq.Cible, cpPseudo, sizeof(stReq.Cible));
-                isy_copier_chaine(stReq.Texte, cpCorps, sizeof(stReq.Texte));
-
-                iRet = clientEnvoyerEtAttendre(pstCtx, &stAddrGroupe, &stReq, &stRep,
-                                               CLIENT_REPLY_TIMEOUT_SEC);
-                if (iRet == 1) {
-                    printf("Erreur message prive : %s\n", stRep.Texte);
-                } else if (iRet == -2) {
-                    printf("Groupe injoignable (timeout)\n");
-                }
-            } else {
-                if (strlen(cpLigne) >= MAX_TEXTE) {
-                    printf("Message trop long (max %d caracteres)\n", MAX_TEXTE - 1);
-                    continue;
+                if (clientAfficherEventDialogue(&stEv, cpGroupeActuel, sizeof(cpGroupeActuel),
+                                                &iPortActuel, &iPromptEfface, iIsTty)) {
+                    if (strcmp(stEv.cpOrdre, ORDRE_NOT) == 0) {
+                        clientLireEtatSlot(pstCtx, iSlot, &iPortActuel,
+                                           cpGroupeTmp, sizeof(cpGroupeTmp));
+                        if (iPortActuel <= 0) {
+                            iExclu = 1;
+                            break;
+                        }
+                    }
                 }
 
-                clientInitMsg(pstCtx, &stReq, ORDRE_MES);
-                isy_copier_chaine(stReq.Groupe, cpGroupeActuel, sizeof(stReq.Groupe));
-                isy_copier_chaine(stReq.Texte, cpLigne, sizeof(stReq.Texte));
-                isy_envoyer_udp(pstCtx->iSock, &stReq, &stAddrGroupe);
+                FD_ZERO(&stDrainFds);
+                FD_SET(pstCtx->iDisplayReadFd, &stDrainFds);
+                stTvZero.tv_sec = 0;
+                stTvZero.tv_usec = 0;
+                if (select(pstCtx->iDisplayReadFd + 1, &stDrainFds, NULL, NULL, &stTvZero) <= 0) {
+                    break;
+                }
             }
-            continue;
+
+            if (iExclu) {
+                printf("Vous n etes plus membre du groupe %s\n", cpGroupeActuel);
+                fflush(stdout);
+                return 0;
+            }
+            if (iPromptEfface) {
+                clientAfficherPromptDialogue(iModeCmd);
+                if (iIsTty && szPos > 0) {
+                    printf("%.*s", (int)szPos, cpLigne);
+                    fflush(stdout);
+                }
+            }
         }
 
-        /* Mode commande */
-        if (strcmp(cpLigne, "list") == 0) {
-            clientInitMsg(pstCtx, &stReq, ORDRE_LST);
-            isy_copier_chaine(stReq.Groupe, cpGroupeActuel, sizeof(stReq.Groupe));
-
-            iRet = clientEnvoyerEtAttendre(pstCtx, &stAddrGroupe, &stReq, &stRep,
-                                           CLIENT_REPLY_TIMEOUT_SEC);
-            if (iRet == 0) {
-                size_t szLen = strlen(stRep.Texte);
-                if (szLen == 0) {
-                    printf("Aucun membre\n");
-                } else if (stRep.Texte[szLen - 1] == '\n') {
-                    printf("%s", stRep.Texte);
+        if (FD_ISSET(STDIN_FILENO, &stReadFds)) {
+            iLus = read(STDIN_FILENO, &cCh, 1);
+            if (iLus == -1) {
+                if (errno == EINTR) {
+                    if (g_iStop) {
+                        break;
+                    }
+                    continue;
+                }
+                return -2;
+            }
+            if (iLus == 0) {
+                if (szPos == 0 && !iTropLong) {
+                    return -2;
+                }
+                iEofAttente = 1;
+            } else if (cCh != '\n') {
+                if (szPos + 1 < sizeof(cpLigne)) {
+                    cpLigne[szPos++] = cCh;
                 } else {
-                    printf("%s\n", stRep.Texte);
+                    iTropLong = 1;
                 }
-            } else if (iRet == 1) {
-                printf("Erreur list : %s\n", stRep.Texte);
-            } else if (iRet == -2) {
-                printf("Groupe injoignable (timeout)\n");
-            }
-        } else if (strcmp(cpLigne, "stats") == 0) {
-            clientInitMsg(pstCtx, &stReq, ORDRE_STA);
-            isy_copier_chaine(stReq.Groupe, cpGroupeActuel, sizeof(stReq.Groupe));
-
-            iRet = clientEnvoyerEtAttendre(pstCtx, &stAddrGroupe, &stReq, &stRep,
-                                           CLIENT_REPLY_TIMEOUT_SEC);
-            if (iRet == 0) {
-                size_t szLen = strlen(stRep.Texte);
-                if (szLen > 0 && stRep.Texte[szLen - 1] == '\n') {
-                    printf("%s", stRep.Texte);
-                } else {
-                    printf("%s\n", stRep.Texte);
-                }
-            } else if (iRet == 1) {
-                printf("Erreur stats : %s\n", stRep.Texte);
-            } else if (iRet == -2) {
-                printf("Groupe injoignable (timeout)\n");
-            }
-        } else if (strncmp(cpLigne, "Delete ", 7) == 0 || strncmp(cpLigne, "delete ", 7) == 0) {
-            isy_copier_chaine(cpPseudo, cpLigne + 7, sizeof(cpPseudo));
-            isy_trim(cpPseudo);
-            if (cpPseudo[0] == '\0') {
-                printf("Usage : Delete <membre>\n");
                 continue;
             }
 
-            clientInitMsg(pstCtx, &stReq, ORDRE_DEL);
-            isy_copier_chaine(stReq.Groupe, cpGroupeActuel, sizeof(stReq.Groupe));
-            isy_copier_chaine(stReq.Cible, cpPseudo, sizeof(stReq.Cible));
-
-            iRet = clientEnvoyerEtAttendre(pstCtx, &pstCtx->stAddrServeur, &stReq, &stRep,
-                                           CLIENT_REPLY_TIMEOUT_SEC);
-            if (iRet == 1) {
-                printf("Erreur exclusion : %s\n", stRep.Texte);
-            } else if (iRet == -2) {
-                printf("Serveur injoignable (timeout)\n");
+            cpLigne[szPos] = '\0';
+            szPos = 0;
+            if (iTropLong) {
+                iTropLong = 0;
+                printf("Saisie trop longue (max %d caracteres)\n", MAX_TEXTE - 1);
+                if (iEofAttente) {
+                    return -2;
+                }
+                clientAfficherPromptDialogue(iModeCmd);
+                continue;
             }
-        } else {
-            printf("Commande inconnue (disponibles : list, stats, Delete <membre>, msg, quit)\n");
+
+            isy_trim(cpLigne);
+            if (cpLigne[0] == '\0') {
+                if (iEofAttente) {
+                    return -2;
+                }
+                clientAfficherPromptDialogue(iModeCmd);
+                continue;
+            }
+
+            /* Relire l'etat du slot avant envoi (fusion / exclusion possible) */
+            clientLireEtatSlot(pstCtx, iSlot, &iPortActuel, cpGroupeActuel, sizeof(cpGroupeActuel));
+            if (iPortActuel <= 0) {
+                printf("Vous n etes plus membre du groupe %s\n", cpGroupeActuel);
+                fflush(stdout);
+                return 0;
+            }
+
+            if (clientExecuterLigneDialogue(pstCtx, cpLigne, cpGroupeActuel,
+                                            iPortActuel, &iModeCmd) == 1) {
+                return 0;
+            }
+
+            if (iEofAttente) {
+                return -2;
+            }
+            clientAfficherPromptDialogue(iModeCmd);
         }
     }
 
@@ -952,6 +1328,7 @@ static int clientActionRejoindreGroupe(ClientContexte *pstCtx)
         }
         isy_sem_v(pstCtx->iSemid, SEM_CLI_MUTEX);
     }
+    clientDrainerDisplayPipe(pstCtx->iDisplayReadFd);
 
     cpMdp[0] = '\0';
     clientInitMsg(pstCtx, &stReq, ORDRE_REJ);
@@ -984,6 +1361,7 @@ static int clientActionRejoindreGroupe(ClientContexte *pstCtx)
             }
             isy_sem_v(pstCtx->iSemid, SEM_CLI_MUTEX);
         }
+        clientDrainerDisplayPipe(pstCtx->iDisplayReadFd);
 
         iRet = clientEnvoyerEtAttendre(pstCtx, &pstCtx->stAddrServeur, &stReq, &stRep,
                                        CLIENT_REPLY_TIMEOUT_SEC);
@@ -1388,6 +1766,11 @@ static void clientNettoyerEtQuitter(ClientContexte *pstCtx, int iEnvoyerDec)
         pstCtx->iPipeReadFd = -1;
     }
 
+    if (pstCtx->iDisplayReadFd >= 0) {
+        close(pstCtx->iDisplayReadFd);
+        pstCtx->iDisplayReadFd = -1;
+    }
+
     if (pstCtx->iPidRecepteur > 0) {
         kill(pstCtx->iPidRecepteur, SIGTERM);
         while (waitpid(pstCtx->iPidRecepteur, &iStatus, 0) == -1 && errno == EINTR) {
@@ -1449,6 +1832,8 @@ int main(int argc, char **argv)
     struct sockaddr_in stAddrClient;
     socklen_t iAddrLen;
     int iReplyPipe[2];
+    int iDisplayPipe[2];
+    int iFlags;
     int iSlot;
     int iRet;
     char cpChoix[CLIENT_INPUT_BUF];
@@ -1459,6 +1844,7 @@ int main(int argc, char **argv)
     stCtx.iSemid = -1;
     stCtx.pstShm = NULL;
     stCtx.iPipeReadFd = -1;
+    stCtx.iDisplayReadFd = -1;
     stCtx.iPidRecepteur = -1;
 
     cpFichierConf = "config/client.conf";
@@ -1582,10 +1968,37 @@ int main(int argc, char **argv)
         exit(1);
     }
 
+    if (pipe(iDisplayPipe) == -1) {
+        perror("Erreur pipe affichage client");
+        close(iReplyPipe[0]);
+        close(iReplyPipe[1]);
+        semctl(stCtx.iSemid, 0, IPC_RMID);
+        shmdt(stCtx.pstShm);
+        shmctl(stCtx.iShmid, IPC_RMID, NULL);
+        close(stCtx.iSock);
+        exit(1);
+    }
+
+    iFlags = fcntl(iDisplayPipe[1], F_GETFL, 0);
+    if (iFlags == -1 || fcntl(iDisplayPipe[1], F_SETFL, iFlags | O_NONBLOCK) == -1) {
+        perror("Erreur fcntl O_NONBLOCK pipe affichage");
+        close(iDisplayPipe[0]);
+        close(iDisplayPipe[1]);
+        close(iReplyPipe[0]);
+        close(iReplyPipe[1]);
+        semctl(stCtx.iSemid, 0, IPC_RMID);
+        shmdt(stCtx.pstShm);
+        shmctl(stCtx.iShmid, IPC_RMID, NULL);
+        close(stCtx.iSock);
+        exit(1);
+    }
+
     fflush(stdout);
     stCtx.iPidRecepteur = fork();
     if (stCtx.iPidRecepteur == -1) {
         perror("Erreur fork recepteur UDP");
+        close(iDisplayPipe[0]);
+        close(iDisplayPipe[1]);
         close(iReplyPipe[0]);
         close(iReplyPipe[1]);
         semctl(stCtx.iSemid, 0, IPC_RMID);
@@ -1597,20 +2010,25 @@ int main(int argc, char **argv)
 
     if (stCtx.iPidRecepteur == 0) {
         close(iReplyPipe[0]);
+        close(iDisplayPipe[0]);
         isy_installer_signal(SIGINT, gestionnaireSignal, 0);
         isy_installer_signal(SIGTERM, gestionnaireSignal, 0);
         isy_installer_signal(SIGPIPE, SIG_IGN, 0);
 
-        boucleRecepteurUdp(stCtx.iSock, iReplyPipe[1], stCtx.iSemid, stCtx.pstShm);
+        boucleRecepteurUdp(stCtx.iSock, iReplyPipe[1], iDisplayPipe[1],
+                           stCtx.iSemid, stCtx.pstShm);
 
         close(iReplyPipe[1]);
+        close(iDisplayPipe[1]);
         close(stCtx.iSock);
         shmdt(stCtx.pstShm);
         exit(0);
     }
 
     close(iReplyPipe[1]);
+    close(iDisplayPipe[1]);
     stCtx.iPipeReadFd = iReplyPipe[0];
+    stCtx.iDisplayReadFd = iDisplayPipe[0];
 
     if (clientAuthentifier(&stCtx) != 0) {
         clientNettoyerEtQuitter(&stCtx, 0);
@@ -1618,8 +2036,9 @@ int main(int argc, char **argv)
     }
 
     while (!g_iStop) {
+        clientDrainerDisplayPipe(stCtx.iDisplayReadFd);
         clientAfficherMenu();
-        iRet = clientLireLigne(cpChoix, sizeof(cpChoix));
+        iRet = clientLireLigneMenu(stCtx.iDisplayReadFd, cpChoix, sizeof(cpChoix));
         if (iRet == -2) {
             break;
         }
